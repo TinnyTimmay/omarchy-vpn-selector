@@ -1,0 +1,11 @@
+[Unit]
+Description=Omarchy VPN host IPv6 egress guard
+Wants=network-pre.target
+Before=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /etc/omarchy-vpn-ipv6-guard.nft
+ExecStop=/usr/bin/nft delete table inet omarchy_vpn_guard
+[Install]
+WantedBy=multi-user.target

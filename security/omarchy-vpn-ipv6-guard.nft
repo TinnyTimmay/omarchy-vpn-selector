@@ -1,0 +1,3 @@
+add table inet omarchy_vpn_guard
+add chain inet omarchy_vpn_guard output { type filter hook output priority -10; policy accept; }
+add rule inet omarchy_vpn_guard output meta nfproto ipv6 oifname != "lo" counter reject with icmpv6 type admin-prohibited

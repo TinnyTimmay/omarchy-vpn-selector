@@ -1,0 +1,78 @@
+#!/usr/bin/python3 -I
+import sys, subprocess, json, ipaddress, re, fcntl
+from pathlib import Path
+TABLE='omarchy_vpn_killswitch'
+def run(*a):
+    return subprocess.check_output(a,text=True,timeout=15,stderr=subprocess.PIPE)
+def nft(*a): return run('/usr/bin/nft',*a)
+def routes(): return json.loads(run('/usr/bin/ip','-j','-4','route','show','table','main'))
+def table_present(name):
+    tables=json.loads(nft('-j','list','tables'))['nftables']
+    return any(x.get('table',{}).get('name')==name and x['table'].get('family')=='inet' for x in tables)
+def armed(): return table_present(TABLE)
+def arm():
+    active=run('/usr/bin/nmcli','-t','--escape','no','-f','TYPE,NAME','connection','show','--active').splitlines()
+    names=[x[4:] for x in active if x.startswith('vpn:')]
+    if len(names)!=1: raise ValueError('Exactly one active VPN required')
+    m=re.fullmatch(r'SDP-(?:Managed-[A-Za-z0-9_-]+|AU-Sydney)-(UDP|TCP)(1194|1195|443|444|53|54|80|81)(?:-SMART)?',names[0])
+    if not m: raise ValueError('Unsupported VPN profile')
+    proto,port=m[1].lower(),int(m[2]); r=routes()
+    defaults=sorted((x for x in r if x.get('dst')=='default'),key=lambda x:x.get('metric',0))
+    if len(defaults)!=2: raise ValueError('Expected two default routes')
+    tun,wan=defaults[0]['dev'],defaults[1]['dev']
+    if not all(re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',x) for x in (tun,wan)) or not Path('/sys/class/net',tun,'tun_flags').exists() or Path('/sys/class/net',wan,'tun_flags').exists(): raise ValueError('Unexpected interfaces')
+    gateway=defaults[1].get('gateway')
+    endpoints=[]; lans=[]
+    for x in r:
+        if x.get('dev')!=wan or x.get('dst')=='default': continue
+        net=ipaddress.IPv4Network(x['dst'],strict=False)
+        if net.prefixlen==32 and x.get('gateway')==gateway and x.get('protocol')=='static' and net.network_address.is_global: endpoints.append(str(net.network_address))
+        if x.get('scope')=='link' and x.get('protocol')=='kernel' and any(net.subnet_of(ipaddress.IPv4Network(n)) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')): lans.append(str(net))
+    if len(set(endpoints))!=1 or len(set(lans))!=1: raise ValueError('Cannot uniquely identify endpoint and LAN; no changes made')
+    endpoint=endpoints[0]; lan=lans[0]
+    return apply(wan,lan,endpoint,proto,port,tun)
+def apply(wan,lan,endpoint,proto,port,tun=None):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}',wan): raise ValueError('Invalid WAN interface')
+    tunnel_rule=f'meta nfproto ipv4 oifname "{tun}" accept' if tun else ''
+    rules=f'''table inet {TABLE} {{
+ chain output {{ type filter hook output priority -20; policy accept;
+ oifname "lo" accept
+ {tunnel_rule}
+ oifname "{wan}" ip daddr {endpoint} {proto} dport {port} accept
+ oifname "{wan}" udp sport 68 udp dport 67 accept
+ meta nfproto ipv4 udp dport {{ 53, 853 }} counter reject
+ meta nfproto ipv4 tcp dport {{ 53, 853 }} counter reject
+ oifname "{wan}" ip daddr {lan} accept
+ meta nfproto ipv4 counter reject with icmp type admin-prohibited
+ }}
+}}'''
+    if armed(): rules=f'delete table inet {TABLE}\n'+rules
+    for args in (['-c','-f','-'],['-f','-']): subprocess.run(['/usr/bin/nft',*args],input=rules,text=True,check=True,timeout=15)
+    return {'armed':True,'endpoint':endpoint,'tunnel':tun,'lan':lan}
+def prepare(endpoint,proto,port):
+    endpoint=ipaddress.IPv4Address(endpoint)
+    if not endpoint.is_global or proto not in ('udp','tcp') or port not in ('1194','1195','443','444','53','54','80','81'): raise ValueError('Invalid endpoint')
+    r=routes()
+    defaults=[x for x in r if x.get('dst')=='default' and x.get('dev') and not Path('/sys/class/net',x['dev'],'tun_flags').exists()]
+    if len(defaults)!=1: raise ValueError('Expected exactly one physical default route')
+    wan=defaults[0]['dev']; lans=[]
+    for x in r:
+        if x.get('dev')==wan and x.get('scope')=='link' and x.get('protocol')=='kernel':
+            net=ipaddress.IPv4Network(x['dst'],strict=False)
+            if any(net.subnet_of(ipaddress.IPv4Network(n)) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')): lans.append(str(net))
+    if len(set(lans))!=1: raise ValueError('Cannot uniquely identify LAN')
+    return apply(wan,lans[0],str(endpoint),proto,int(port))
+def main():
+    if not (len(sys.argv)==2 and sys.argv[1] in ('arm','disarm','status','ipv6-enable','ipv6-disable') or len(sys.argv)==5 and sys.argv[1]=='prepare'): raise ValueError('Invalid guard operation')
+    with open('/run/omarchy-vpn-guard.lock','a') as f:
+        fcntl.flock(f,fcntl.LOCK_EX)
+        if sys.argv[1]=='arm': return arm()
+        if sys.argv[1]=='prepare': return prepare(*sys.argv[2:])
+        if sys.argv[1]=='disarm' and armed(): nft('delete','table','inet',TABLE)
+        if sys.argv[1] in ('ipv6-enable','ipv6-disable'):
+            action='enable' if sys.argv[1]=='ipv6-enable' else 'disable'
+            run('/usr/bin/systemctl',action,'--now','omarchy-vpn-ipv6-guard.service')
+        return {'armed':armed(),'ipv6_guard_present':table_present('omarchy_vpn_guard')}
+if __name__=='__main__':
+    try: print(json.dumps(main()))
+    except Exception as e: print(json.dumps({'error':str(e)})); sys.exit(1)

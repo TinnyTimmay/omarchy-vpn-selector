@@ -1,0 +1,30 @@
+__pycache__/
+*.py[cod]
+profiles/
+*.ovpn
+*.pem
+*.key
+*.p12
+*.crt
+settings.json
+.env*
+backups/
+*.zip
+*.log
+
+# Local configuration and credentials
+data.json
+credentials*
+secrets*
+*.secret
+*.token
+*.conf.local
+*.bak
+
+# Development artefacts
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+.DS_Store

@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "local.vpn-selector",
+  "name": "VPN Selector",
+  "version": "0.5.0-rc.1",
+  "author": "TinnyTimmay",
+  "description": "SmartDNS OpenVPN selector",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "VPN Selector",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {},
+    "schema": []
+  }
+}
